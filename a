@@ -1,0 +1,210 @@
+
+Conversations
+Get more from Google Workspace
+Create booking pages so that clients can quickly book time with you – plus get 2 TB of storage and more
+26% of 100 GB used
+Terms · Privacy · Programme Policies
+Last account activity: 1 day ago
+Details
+#include <Wire.h>
+#include <LiquidCrystal.h>
+#include <SoftwareSerial.h>
+#include <Adafruit_ADXL345_U.h>
+#include <Adafruit_Sensor.h>
+
+// -------- LCD --------
+LiquidCrystal lcd(4, 5, 6, 7, 8, 9);
+
+// -------- GSM --------
+SoftwareSerial gsm(10, 11);
+
+// -------- ADXL --------
+Adafruit_ADXL345_Unified adxl1 = Adafruit_ADXL345_Unified(1);
+Adafruit_ADXL345_Unified adxl2 = Adafruit_ADXL345_Unified(2);
+
+// -------- Relay --------
+#define RELAY 3
+
+// -------- Voltage Sensor --------
+#define VOLTAGE_PIN A0
+
+float voltage = 0;
+
+// -------- Thresholds --------
+float highVoltage = 5.0;
+float lowVoltage  = 3.0;
+float tiltThreshold = 5.0;
+
+bool pole1Sent = false;
+bool pole2Sent = false;
+
+// -------- ThingSpeak --------
+String apiKey = "M9J5RDPEBYQBS2A9";
+
+// -------- Voltage RMS Function --------
+float readVoltage() {
+  int maxValue = 0;
+  int minValue = 1023;
+
+  // sample for 100ms
+  for (int i = 0; i < 200; i++) {
+    int val = analogRead(VOLTAGE_PIN);
+    if (val > maxValue) maxValue = val;
+    if (val < minValue) minValue = val;
+  }
+
+  float peakToPeak = maxValue - minValue;
+
+  // convert to voltage (adjust this factor)
+  float vrms = (peakToPeak * 5.0) / 1024.0;
+  vrms = vrms * 70;   // 🔧 CALIBRATE THIS VALUE
+
+  return vrms;
+}
+
+// -------- SMS --------
+void sendSMS(String msg) {
+  gsm.println("AT+CMGF=1");
+  delay(1000);
+  gsm.println("AT+CMGS=\"+918072301353\"");
+  delay(1000);
+  gsm.print(msg);
+  delay(1000);
+  gsm.write(26);
+  delay(3000);
+}
+
+// -------- LCD ALERT --------
+void showLCDAlert(String pole) {
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  lcd.print("MSG SENT");
+  lcd.setCursor(0, 1);
+  lcd.print(pole);
+  delay(3000);
+  lcd.clear();
+}
+
+// -------- ThingSpeak --------
+void sendToThingSpeak(float v, int p1, int p2) {
+  gsm.println("AT+CIPSTART=\"TCP\",\"api.thingspeak.com\",80");
+  delay(2000);
+
+  String data = "GET /update?api_key=" + apiKey +
+                "&field1=" + String(v) +
+                "&field2=" + String(p1) +
+                "&field3=" + String(p2);
+
+  gsm.println("AT+CIPSEND");
+  delay(2000);
+  gsm.println(data);
+  delay(2000);
+
+  gsm.write(26);
+  delay(3000);
+  gsm.println("AT+CIPCLOSE");
+}
+
+void setup() {
+  Serial.begin(9600);
+  gsm.begin(9600);
+
+  pinMode(RELAY, OUTPUT);
+
+  lcd.begin(16, 2);
+  lcd.print("Pole Monitor");
+  delay(2000);
+  lcd.clear();
+
+  // -------- ADXL --------
+  if (!adxl1.begin()) {
+    Serial.println("No ADXL1");
+    while (1);
+  }
+  if (!adxl2.begin()) {
+    Serial.println("No ADXL2");
+    while (1);
+  }
+
+  adxl1.setRange(ADXL345_RANGE_16_G);
+  adxl2.setRange(ADXL345_RANGE_16_G);
+}
+
+void loop() {
+
+  // -------- Voltage --------
+  voltage = readVoltage();
+
+  bool relayStatus;
+
+  if (voltage > highVoltage || voltage < lowVoltage) {
+    digitalWrite(RELAY, HIGH);
+    relayStatus = false;
+  } else {
+    digitalWrite(RELAY, LOW);
+    relayStatus = true;
+  }
+
+  // -------- ADXL --------
+  sensors_event_t event1, event2;
+  adxl1.getEvent(&event1);
+  adxl2.getEvent(&event2);
+
+  float tilt1 = abs(event1.acceleration.x);
+  float tilt2 = abs(event2.acceleration.x);
+
+  int pole1Status = (tilt1 > tiltThreshold);
+  int pole2Status = (tilt2 > tiltThreshold);
+
+  // -------- Alerts --------
+  if (pole1Status && !pole1Sent) {
+    sendSMS("Alert: Pole 1 Tilted!");
+    showLCDAlert("POLE 1");
+    pole1Sent = true;
+  }
+
+  if (pole2Status && !pole2Sent) {
+    sendSMS("Alert: Pole 2 Tilted!");
+    showLCDAlert("POLE 2");
+    pole2Sent = true;
+  }
+
+  if (!pole1Status) pole1Sent = false;
+  if (!pole2Status) pole2Sent = false;
+
+  // -------- Serial --------
+  Serial.print("#V:");
+  Serial.print(voltage);
+
+  Serial.print(" Tilt1:");
+  Serial.print(tilt1);
+
+  Serial.print(" Tilt2:");
+  Serial.print(tilt2);
+
+  Serial.print(" P1:");
+  Serial.print(pole1Status);
+
+  Serial.print(" P2:");
+  Serial.print(pole2Status);
+
+  Serial.print(" RELAY:");
+  Serial.println(relayStatus ? "ON" : "OFF");
+
+  // -------- LCD --------
+  lcd.setCursor(0, 0);
+  lcd.print("V:");
+  lcd.print(voltage);
+  lcd.print("   ");
+
+  lcd.setCursor(0, 1);
+  lcd.print("P1:");
+  lcd.print(pole1Status ? "TILT " : "OK   ");
+  lcd.print("P2:");
+  lcd.print(pole2Status ? "TILT" : "OK  ");
+
+  // -------- ThingSpeak --------
+  sendToThingSpeak(voltage, pole1Status, pole2Status);
+
+  delay(1000);
+}
